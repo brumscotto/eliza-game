@@ -148,6 +148,7 @@ const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
 /* ---------- saved choices ---------- */
 const KEY='snipland.v1';
 const save=Object.assign({kind:0,col:0,level:1,steer:0,sound:2,best:0,bestR:0,game:0,pat:0,btn:0,own:[],done:[],prog:{},nem:''},(()=>{try{return JSON.parse(localStorage.getItem(KEY))||{}}catch{return{}}})());
+if(save.v!==3){if(save.sound===1)save.sound=2;save.v=3}                 // 'On' in the first release now means music too
 const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(save))}catch{}};
 
 /* ---------- world ---------- */
@@ -721,11 +722,22 @@ function hint(n){
 
 /* ---------- sound ---------- */
 let ac=null;
-function wake(){if(!save.sound)return;try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state!=='running')ac.resume().catch(()=>{})}catch{}}
-function tone(f0,f1,len,vol,type,when=0){
+function wake(){
+  if(!save.sound)return;
+  // iPadOS silences web audio in silent mode unless the page says it is playing media
+  try{if(navigator.audioSession)navigator.audioSession.type=save.sound===2?'playback':'ambient'}catch{}
+  try{if(!ac)rig();if(ac.state!=='running')ac.resume().catch(()=>{})}catch{}}
+let fxBus,tuneBus,hiss;
+function rig(){
+  ac=new(window.AudioContext||window.webkitAudioContext)();
+  const squash=ac.createDynamicsCompressor();squash.connect(ac.destination);
+  fxBus=ac.createGain();fxBus.connect(squash);tuneBus=ac.createGain();tuneBus.gain.value=0;tuneBus.connect(squash);
+  hiss=ac.createBuffer(1,ac.sampleRate*.2,ac.sampleRate);const d=hiss.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=random()*2-1;
+}
+function tone(f0,f1,len,vol,type,when=0,bus=fxBus){
   const t=ac.currentTime+when,o=ac.createOscillator(),v=ac.createGain();o.type=type;
   o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(f1,t+len);
-  v.gain.setValueAtTime(vol,t);v.gain.exponentialRampToValueAtTime(.0008,t+len);o.connect(v).connect(ac.destination);o.start(t);o.stop(t+len);
+  v.gain.setValueAtTime(vol,t);v.gain.exponentialRampToValueAtTime(.0008,t+len);o.connect(v).connect(bus);o.start(t);o.stop(t+len);
 }
 function beep(k,n=0){
   if(!ac||!save.sound||ac.state!=='running')return;
@@ -739,18 +751,33 @@ function beep(k,n=0){
   if(k==='win')[523,659,784,1047].forEach((f,i)=>tone(f,f,.3,.13,'triangle',i*.13));
 }
 
-/* A light plucked tune that thickens when someone is after you. */
-const TUNE=[0,4,7,9,7,4,2,4,0,4,7,11,9,7,4,2],BASS=[0,0,-3,-3,5,5,7,7];let beatAt=0,beat=0;
+/* The tune: eight bars of marimba over bass, chords and a shaker. It fills out as your sheet grows,
+   drives harder when someone is after you, and speeds up for the end of a rush. */
+const x=null,MELODY=[7,x,4,7,x,9,7,x, 4,x,0,4,x,7,4,x, 5,x,9,12,x,9,5,x, 7,x,2,5,x,2,-1,x,
+                     7,x,4,7,x,12,11,x, 7,x,4,7,x,11,7,x, 9,x,12,9,x,5,9,x, 11,x,7,11,14,x,11,x],
+  CHORDS=[[0,4,7],[-3,0,4],[-7,-3,0],[-5,-1,2],[0,4,7],[-8,-5,-1],[-7,-3,0],[-5,-1,2]];
+let beatAt=0,beat=0,tuneOn=false;
+const hz=n=>261.63*2**(n/12);
+function shaker(w,vol,len,cut){
+  const t=ac.currentTime+w,b=ac.createBufferSource(),f=ac.createBiquadFilter(),v=ac.createGain();b.buffer=hiss;f.type='highpass';f.frequency.value=cut;
+  v.gain.setValueAtTime(vol,t);v.gain.exponentialRampToValueAtTime(.0008,t+len);b.connect(f).connect(v).connect(tuneBus);b.start(t);b.stop(t+len);
+}
 function music(){
-  if(!ac||save.sound<2||ac.state!=='running'||mode!=='play'||waiting)return;
-  const late=rush()&&run.t>RUSH-30,len=late?.19:.235;
-  if(beatAt<ac.currentTime)beatAt=ac.currentTime+.03;
-  while(beatAt<ac.currentTime+.14){
-    const w=beatAt-ac.currentTime,b=BASS[floor(beat/8)%8],hz=n=>262*2**(n/12);
-    if(beat%2===0||threat||late)tone(hz(TUNE[beat%16]+(b===-3||b===5?b:0)),hz(TUNE[beat%16]+(b===-3||b===5?b:0)),.2,.035,'triangle',w);
-    if(beat%4===0)tone(hz(b-24),hz(b-24),.34,.07,'triangle',w);
-    if(beat%4===2)tone(5200,3000,.03,.008,'square',w);
-    if(threat&&beat%2)tone(hz(b-12),hz(b-12),.1,.03,'square',w);
+  if(!ac||ac.state!=='running')return;
+  const on=save.sound===2&&mode==='play';
+  if(on!==tuneOn){tuneOn=on;tuneBus.gain.cancelScheduledValues(ac.currentTime);tuneBus.gain.setTargetAtTime(on?1:0,ac.currentTime,on?.08:.15);if(on){beat=0;beatAt=0}}
+  if(!on)return;
+  const late=rush()&&run.t>RUSH-30,len=late?.19:threat?.225:.245,big=me&&me.cells/TOTAL>.04;
+  if(beatAt<ac.currentTime)beatAt=ac.currentTime+.04;
+  while(beatAt<ac.currentTime+.16){
+    const w=beatAt-ac.currentTime,i=beat%8,bar=floor(beat/8),chord=CHORDS[bar%8],solo=floor(bar/8)%3!==2;
+    const note=solo?MELODY[beat%64]:chord[[0,1,2,1,0,2,1,2][i]]+12;              // every third time round, broken chords instead
+    if(note!==null){const f=hz(note+12);tone(f,f,.34,.15,'triangle',w,tuneBus);tone(f*4,f*4,.06,.035,'sine',w,tuneBus)}
+    if(i===0||i===3||i===6||threat||late){const f=hz(chord[0]-12+(i===6?7:0));tone(f,f,.26,.2,'triangle',w,tuneBus)}
+    if(i===2||i===5)for(const n of chord)tone(hz(n),hz(n),.16,.045,'triangle',w,tuneBus);
+    if(i%4===0)tone(130,48,.14,.3,'sine',w,tuneBus);
+    if(i%2||big)shaker(w,i%2?.05:.025,.05,6500);
+    if((big||threat||late)&&i%4===2)shaker(w,.12,.11,1800);
     beat++;beatAt+=len;
   }
 }
@@ -776,7 +803,7 @@ view.addEventListener('pointermove',e=>{
   if(d>9)steer(atan2(dy,dx));
   if(d>46){stick.ax=stick.x-dx/d*46;stick.ay=stick.y-dy/d*46}        // the ring trails the thumb, so reversing is always a short flick
 });
-const lift=e=>{if(stick&&e.pointerId===stick.id)stick=null;if(finger&&e.pointerType!=='mouse'&&finger.pointerId===e.pointerId)finger=null};
+const lift=e=>{if(!ac||ac.state!=='running')wake();if(stick&&e.pointerId===stick.id)stick=null;if(finger&&e.pointerType!=='mouse'&&finger.pointerId===e.pointerId)finger=null};
 view.addEventListener('pointerup',lift);view.addEventListener('pointercancel',lift);
 // keep Safari from scrolling, zooming or opening the magnifier mid-game
 for(const n of['touchstart','touchmove'])view.addEventListener(n,e=>e.preventDefault(),{passive:false});
@@ -795,7 +822,7 @@ function play(){
   wake();stick=finger=null;held.clear();newWorld(5,true);peak=me.cells/TOTAL;said.length=0;nextToast();
   mode='play';waiting=true;$('clock').textContent='';hint(0);cam.x=me.x;cam.y=me.y;show('');readouts();document.activeElement?.blur();
 }
-function pause(){if(mode!=='play')return;mode='pause';$('rule').textContent=rush()?'Have the biggest sheet when time runs out.':'Cover 90% of the mat to win.';stick=finger=null;held.clear();show('pause')}
+function pause(){if(mode!=='play')return;mode='pause';$('rule').textContent=rush()?'Have the biggest sheet when time runs out.':'Cover 90% of the mat to win.';stick=finger=null;held.clear();show('pause');music()}
 function resume(){wake();mode='play';show('');document.activeElement?.blur()}
 function toMenu(){mode='menu';said.length=0;nextToast();newWorld(35,false);wares();goalList('goalsM');const l=leader();if(l){cam.x=l.x;cam.y=l.y}show('menu')}
 function finish(won,by,why){
@@ -850,11 +877,11 @@ choices('games',2,word(['Classic','2-minute rush']),'game');
 choices('cols',PICK,(b,i)=>{b.setAttribute('aria-label','Paper '+(i+1));const s=document.createElement('i');s.style.background=COLORS[i];b.append(s)},'col',wares);
 choices('levels',3,word(LEVELS.map(l=>l.name)),'level');
 choices('steers',2,word(['Drag','Follow finger']),'steer');
-choices('sounds',3,word(['Off','Effects','Music too']),'sound',wake);
+choices('sounds',3,word(['Off','Effects','Music too']),'sound',()=>{wake();if(ac)ac.resume().then(()=>beep('goal')).catch(()=>{})});
 $('playBtn').onclick=$('againBtn').onclick=play;
 $('pauseBtn').onclick=pause;$('resumeBtn').onclick=resume;
 $('quitBtn').onclick=$('menuBtn').onclick=toMenu;
-document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();if(mode==='pause')music()}});
 
 /* ---------- loop ---------- */
 let last=0,tick=0,slow=0,frames=0;
@@ -875,7 +902,7 @@ function frame(now){
 }
 toMenu();
 requestAnimationFrame(t=>{last=t;frame(t)});
-window.snipland={get s(){return{ps,me,mode,waiting,cam,TOTAL,quality,items,run,frost,save}},step,own,G};
+window.snipland={get s(){return{ps,me,mode,waiting,cam,TOTAL,quality,items,run,frost,save,ac,fxBus,tuneBus}},step,own,G};
 }
 </script>
 </body>
